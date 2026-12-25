@@ -1,0 +1,99 @@
+--- a/hw/arm/imx25_pdk.c
++++ b/hw/arm/imx25_pdk.c
+@@ -33,6 +33,9 @@
+ #include "system/qtest.h"
+ #include "hw/i2c/i2c.h"
+ #include "qemu/cutils.h"
++#include "system/reset.h"
++#include "migration/vmstate.h"
++#include "qemu/units.h"
+ 
+ /* Memory map for PDK Emulation Baseboard:
+  * 0x00000000-0x7fffffff See i.MX25 SOC fr support
+@@ -150,3 +153,86 @@
+ }
+ 
+ DEFINE_MACHINE("imx25-pdk", imx25_pdk_machine_init)
++
++/* OpenX32 lab machine. SPDX-License-Identifier: GPL-2.0-or-later */
++/*
++ * Model the state *after* the i.MX ROM has applied the Compact DCD.
++ * The register file provides firmware-visible bank geometry. It does
++ * not simulate DRAM timing or move RAM when software reprograms it.
++ * Source: OpenMixerProject/barebox 617b42fc, openx32/flash-header-openx32.imxcfg.
++ */
++typedef struct X32Lab {
++    MemoryRegion esdctl;
++    uint32_t regs[5];
++} X32Lab;
++
++static void x32lab_reset(void *opaque)
++{
++    X32Lab *s = opaque;
++
++    s->regs[0] = 0x82216080; /* 13 row, 10 column, four banks, 16 bit */
++    s->regs[1] = 0x000ad72d; /* ESDCFG0 */
++    s->regs[2] = 0;          /* No second chip select */
++    s->regs[3] = 0;
++    s->regs[4] = 4;          /* ESDMISC */
++}
++
++static uint64_t x32lab_read(void *opaque, hwaddr off, unsigned size)
++{
++    X32Lab *s = opaque;
++
++    return off < sizeof(s->regs) ? s->regs[off >> 2] : 0;
++}
++
++static void x32lab_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
++{
++    X32Lab *s = opaque;
++
++    if (off < sizeof(s->regs)) {
++        s->regs[off >> 2] = value;
++    }
++}
++
++static const MemoryRegionOps x32lab_esdctl_ops = {
++    .read = x32lab_read,
++    .write = x32lab_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid = { .min_access_size = 4, .max_access_size = 4 },
++};
++
++static const VMStateDescription x32lab_vmstate = {
++    .name = "x32-compact-lab",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT32_ARRAY(regs, X32Lab, 5),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++static void x32lab_init(MachineState *machine)
++{
++    X32Lab *s = g_new0(X32Lab, 1);
++
++    if (machine->ram_size != 64 * MiB) {
++        error_report("x32-compact-lab requires exactly 64 MiB of RAM");
++        exit(EXIT_FAILURE);
++    }
++    imx25_pdk_init(machine);
++    memory_region_init_io(&s->esdctl, NULL, &x32lab_esdctl_ops, s,
++                          "x32.esdctl", 0x1000);
++    memory_region_add_subregion(get_system_memory(), 0xb8001000, &s->esdctl);
++    vmstate_register(NULL, 0, &x32lab_vmstate, s);
++    qemu_register_reset(x32lab_reset, s);
++    x32lab_reset(s);
++}
++
++static void x32lab_machine_init(MachineClass *mc)
++{
++    imx25_pdk_machine_init(mc);
++    mc->desc = "X32 Compact lab (i.MX25, partial peripheral model)";
++    mc->init = x32lab_init;
++    mc->default_ram_size = 64 * MiB;
++}
++
++DEFINE_MACHINE("x32-compact-lab", x32lab_machine_init)
